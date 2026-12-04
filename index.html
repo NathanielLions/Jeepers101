@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Fairground Organ MIDI Compiler v3.5</title>
+<title>Fairground Organ MIDI Compiler v3.7</title>
 <script src="https://unpkg.com/@tonejs/midi"></script>
 <style>
 :root{--bg:#171717;--panel:#242424;--panel2:#1c1c1c;--border:#3d3d3d;--text:#eee;--muted:#aaa;--blue:#1677d2;--green:#2e9f56;--red:#b83b3b;--orange:#c98721;--timeline:#111;--grid:#2d2d2d;--playhead:#32a5ff;--paper:#fbf7f0}
@@ -40,7 +40,7 @@ input[type=text]{min-width:240px}.btns{display:flex;gap:8px;flex-wrap:wrap}butto
 <body>
 <div class="container">
     <div class="panel">
-        <h1>Fairground Organ MIDI Compiler v3.5</h1>
+        <h1>Fairground Organ MIDI Compiler v3.7</h1>
         <p style="margin:0">MIDI editor + registration timeline + divided tracker roll + organ string data + 10-track organ MIDI.</p>
         <div class="controls" style="margin-top:12px">
             <div class="field"><label>MIDI FILE</label><input id="midi-file" type="file" accept=".mid,.midi"></div>
@@ -124,7 +124,7 @@ input[type=text]{min-width:240px}.btns{display:flex;gap:8px;flex-wrap:wrap}butto
 
     <div id="roll-panel" class="panel hidden">
         <h2>Paper Roll</h2>
-        <p style="margin-top:0">The roll is split into four separate sections: control holes (registers 1–7 and 15, percussion 8–14, division markers 16–18), then the Bass, Accompaniment and Melody pipe ranges, each with its own columns so the same MIDI pitch in two divisions no longer lands on the same hole. The roll runs top-to-bottom and is mirrored horizontally, so the sections read right-to-left on the image.</p>
+        <p style="margin-top:0">The roll is split into four separate sections: control holes (registers 1–7 and 15, percussion 8–14, division markers 16–18), then the Bass, Accompaniment and Melody pipe ranges. Each division always has its full set of columns (MIDI 31–96), even for notes the song doesn't use, so every hole is the same note in every song. The roll runs top-to-bottom and is mirrored horizontally, so the sections read right-to-left on the image.</p>
         <div id="roll-layout" class="roll-layout"></div>
         <button id="download-roll" class="green" style="margin-top:12px">Download All Roll Pages</button>
         <div id="roll-container" class="roll-container" style="margin-top:14px"></div>
@@ -147,6 +147,22 @@ input[type=text]{min-width:240px}.btns{display:flex;gap:8px;flex-wrap:wrap}butto
        16/17/18 = Division marker: Bass / Accompaniment / Melody
        31-96    = raw MIDI pitch number, interpreted under whichever division
                   marker most recently appeared IN THE SAME TICK.
+
+   v3.7 AUTO ROLES FOR ORGAN-OUTPUT MIDI
+   - When an already generated organ MIDI is opened, Bass, Accompaniment and
+     Percussion are matched by track name as before, and the register tracks
+     (Flute, Violin, Flageolet, Bourdon, Glockenspiel, Forte, Cello) are now
+     assigned the MELODY role automatically instead of "Register Output".
+   - The Melody role now works for organ-output MIDIs too (it was ignored).
+   - Register tracks also hold the bass doubling (Cello, and Forte's bass
+     part). Any note there that matches a Bass-track note (same pitch, same
+     start) is dropped from the Melody division, so bass notes no longer end
+     up in the Melody section of the string and roll.
+
+   v3.6 FIXED ROLL COLUMNS
+   - Bass, Accompaniment and Melody each always get every hole from MIDI 31
+     to 96, even pitches the song never plays, so holes line up between
+     songs and an unused C# can never shift the D onto the C# pipe.
 
    v3.5 ROLE CHECK
    - Warns (with a one-click swap) when the tracks on the Bass channel are
@@ -192,9 +208,12 @@ const ROLL_MARGIN_X = 32;           // minimum paper edge on each side
 const ROLL_SECTION_GAP = 3;         // empty columns between roll sections
 const CONTROL_HOLE_RANGE = [1, 18];
 /* Fixed pipe ranges per division, as [lowestMidi, highestMidi].
-   null = use the lowest..highest note that division uses in this song.
+   v3.6: every division now always punches the FULL range (31-96), whether or
+   not the song uses every pitch, so a given hole is the same note in every
+   song. (null = shrink to the song's own lowest..highest note; that makes the
+   columns shift between songs, so it is no longer the default.)
    Example for a physical organ: {BASS:[36,55], ACCOMPANIMENT:[48,72], MELODY:[60,96]} */
-const DIVISION_PIPE_RANGES = {BASS:null, ACCOMPANIMENT:null, MELODY:null};
+const DIVISION_PIPE_RANGES = {BASS:[31,96], ACCOMPANIMENT:[31,96], MELODY:[31,96]};
 const ROLL_SECTION_LINE = {CONTROL:'rgba(120,120,120,.55)',BASS:'rgba(219,89,98,.55)',ACCOMPANIMENT:'rgba(85,189,114,.55)',MELODY:'rgba(74,163,255,.55)'};
 
 const ROLL_SPEED = 256;
@@ -448,7 +467,7 @@ function roleForTrack(track,index){
   if(match==='Bass')return 'BASS';
   if(match==='Accompaniment')return 'ACCOMPANIMENT';
   if(match==='Percussion')return 'PERCUSSION';
-  if(REGISTER_NAMES.includes(match))return 'REGISTER_OUTPUT';
+  if(REGISTER_NAMES.includes(match))return 'MELODY';
   return 'IGNORE';
 }
 function trackLabel(role){return ({BASS:'Bass',ACCOMPANIMENT:'Accompaniment',MELODY:'Melody',PERCUSSION:'Percussion',REGISTER_OUTPUT:'Register Output',IGNORE:'Ignore',CONTROL:'Control'})[role]||role;}
@@ -976,11 +995,16 @@ function physicalEvents(){
     if(!inNoteRange(n.midi)){ignored++;return;}
     rawNotes.push({hole:n.midi,division,start:n.time,end:n.time+n.duration,type:'NOTE'});
   };
+  const bassKeys=new Set();
+  if(sourceMode!=='SOURCE')tracks.forEach(t=>{if(t.enabled&&t.role==='BASS')t.notes.forEach(n=>bassKeys.add(n.midi+'@'+Math.round(n.time*100)));});
   tracks.forEach(t=>{
     if(!t.enabled)return;
     if(t.role==='BASS'||t.role==='ACCOMPANIMENT') t.notes.forEach(n=>addNote(t.role,n));
-    else if(t.role==='MELODY'&&sourceMode==='SOURCE') t.notes.forEach(n=>addNote('MELODY',n));
-    else if(t.role==='REGISTER_OUTPUT'&&sourceMode!=='SOURCE') t.notes.forEach(n=>addNote('MELODY',n));
+    else if(t.role==='MELODY'||(t.role==='REGISTER_OUTPUT'&&sourceMode!=='SOURCE')) t.notes.forEach(n=>{
+      // Organ-output MIDI: register tracks also carry bass doubling; skip notes that copy a Bass note.
+      if(sourceMode!=='SOURCE'&&bassKeys.has(n.midi+'@'+Math.round(n.time*100)))return;
+      addNote('MELODY',n);
+    });
     else if(t.role==='PERCUSSION') t.notes.forEach(n=>percNotes.push({midi:n.midi,start:n.time,end:n.time+n.duration}));
   });
   // Percussion: merge simultaneous hits of the same instrument BEFORE
